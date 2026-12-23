@@ -9,6 +9,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.auth.AuthResult
 import com.example.data.auth.GoogleAuthManager
+import com.google.firebase.auth.FirebaseUser
 import com.example.data.cloud.CloudStorageManager
 import com.example.data.db.AppDatabase
 import com.example.data.firestore.FirestoreRepository
@@ -132,9 +133,12 @@ class LedgerViewModel(
     private val _isCloudSyncing = MutableStateFlow(false)
     val isCloudSyncing: StateFlow<Boolean> = _isCloudSyncing.asStateFlow()
 
-    val isAccountConnected: StateFlow<Boolean> = combine(_driveAccountEmail) { emails ->
-        emails[0].isNotBlank()
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppPreferencesManager.getGoogleAccountEmail(application).isNotBlank())
+    private val _currentUser = MutableStateFlow<FirebaseUser?>(authManager.currentUser)
+    val currentUser: StateFlow<FirebaseUser?> = _currentUser.asStateFlow()
+
+    val isAccountConnected: StateFlow<Boolean> = combine(_currentUser) { users ->
+        users[0] != null
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), authManager.currentUser != null)
 
     fun formatAmount(amount: Double, includeCommas: Boolean = false): String {
         return AmountFormatter.format(amount, _amountPrecision.value, includeCommas)
@@ -147,6 +151,7 @@ class LedgerViewModel(
     init {
         viewModelScope.launch {
             authManager.authStateFlow().collectLatest { user ->
+                _currentUser.value = user
                 syncService.onUserAuthenticated(user)
                 if (user != null) {
                     val email = user.email ?: ""
@@ -263,20 +268,16 @@ class LedgerViewModel(
 
     fun triggerAutoSync(showToast: Boolean = false, toastMessage: String = "Syncing...") {
         viewModelScope.launch {
-            val user = authManager.currentUser
-            if (user != null) {
-                _isCloudSyncing.value = true
-                val success = syncService.triggerManualSync()
-                _isCloudSyncing.value = false
-                if (success) {
-                    val summary = "${allBooks.value.size} Books • ${allTransactions.value.size} Records"
-                    _lastBackupSummary.value = summary
-                    AppPreferencesManager.setLastBackupSummary(getApplication(), summary)
-                    AppPreferencesManager.setLastBackupTime(getApplication(), System.currentTimeMillis())
-                    if (showToast) _snackbarMessage.emit("Synced to Cloud")
-                }
-            } else {
-                authManager.trySilentSignIn()
+            val user = authManager.currentUser ?: return@launch
+            _isCloudSyncing.value = true
+            val success = syncService.triggerManualSync()
+            _isCloudSyncing.value = false
+            if (success) {
+                val summary = "${allBooks.value.size} Books • ${allTransactions.value.size} Records"
+                _lastBackupSummary.value = summary
+                AppPreferencesManager.setLastBackupSummary(getApplication(), summary)
+                AppPreferencesManager.setLastBackupTime(getApplication(), System.currentTimeMillis())
+                if (showToast) _snackbarMessage.emit("Synced to Cloud")
             }
         }
     }
@@ -301,11 +302,15 @@ class LedgerViewModel(
         }
     }
 
-    fun signInWithGoogle(activityContext: Context? = null, onComplete: ((Boolean, String) -> Unit)? = null) {
+    fun signInWithGoogle(
+        activityContext: Context? = null,
+        onComplete: ((success: Boolean, message: String, isNoAccount: Boolean) -> Unit)? = null
+    ) {
         viewModelScope.launch {
             _isCloudSyncing.value = true
             when (val result = authManager.signInWithGoogle(activityContext)) {
                 is AuthResult.Success -> {
+                    _currentUser.value = result.user
                     val email = result.user.email ?: ""
                     _driveAccountEmail.value = email
                     AppPreferencesManager.setGoogleAccountEmail(getApplication(), email)
@@ -317,38 +322,29 @@ class LedgerViewModel(
                     AppPreferencesManager.setProfilePhotoPath(getApplication(), photo)
 
                     // Look for previous cloud data and restore if available, else start clean
-                    val (foundData, restoreMsg) = syncService.checkAndRestorePreviousData(result.user.uid)
+                    val (_, restoreMsg) = syncService.checkAndRestorePreviousData(result.user.uid)
                     _isCloudSyncing.value = false
                     _snackbarMessage.emit(restoreMsg)
-                    onComplete?.invoke(true, restoreMsg)
+                    onComplete?.invoke(true, restoreMsg, false)
                 }
                 is AuthResult.Cancelled -> {
                     _isCloudSyncing.value = false
-                    onComplete?.invoke(false, "Sign-in cancelled")
+                    onComplete?.invoke(false, "Sign-in cancelled", false)
                 }
                 is AuthResult.Error -> {
                     _isCloudSyncing.value = false
                     _snackbarMessage.emit("Sign-in failed: ${result.message}")
-                    onComplete?.invoke(false, result.message)
+                    onComplete?.invoke(false, result.message, result.isNoAccount)
                 }
             }
         }
     }
 
-    fun connectGoogleAccount(
-        email: String,
-        name: String,
-        onConfirmCloudRestore: ((com.example.data.io.BackupResult) -> Unit)? = null,
-        onComplete: (foundCloudData: Boolean, message: String) -> Unit
-    ) {
-        signInWithGoogle { success, msg ->
-            onComplete(success, msg)
-        }
-    }
-
     fun disconnectAccount() {
         viewModelScope.launch {
+            syncService.onUserAuthenticated(null)
             authManager.signOut()
+            _currentUser.value = null
             AppPreferencesManager.clearUserData(getApplication())
             _driveAccountEmail.value = ""
             _userName.value = ""

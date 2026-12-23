@@ -133,26 +133,28 @@ fun LoginScreen(
             Button(
                 onClick = {
                     if (isSigningIn) return@Button
+                    val activity = context.findActivity()
+                    if (activity == null) {
+                        errorMessage = "Unable to launch Google Sign-In without an active screen."
+                        showAccountSettingsHelper = false
+                        return@Button
+                    }
                     isSigningIn = true
                     errorMessage = null
                     showAccountSettingsHelper = false
-                    val activity = context.findActivity() ?: (context as? android.app.Activity)
-                    viewModel.signInWithGoogle(activity) { success, message ->
+                    val appContext = context.applicationContext
+                    viewModel.signInWithGoogle(activity) { success, message, isNoAccount ->
                         isSigningIn = false
                         if (success) {
-                            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                            Toast.makeText(appContext, message, Toast.LENGTH_LONG).show()
                             onLoginSuccess()
-                        } else {
-                            if (message.contains("No Google account", ignoreCase = true) ||
-                                message.contains("Settings", ignoreCase = true) ||
-                                message.contains("NO_ACCOUNT_FOUND", ignoreCase = true)
-                            ) {
-                                errorMessage = message
-                                showAccountSettingsHelper = true
-                            } else if (!message.contains("cancelled", ignoreCase = true)) {
-                                errorMessage = message
-                                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-                            }
+                        } else if (isNoAccount) {
+                            errorMessage = message
+                            showAccountSettingsHelper = true
+                        } else if (!message.contains("cancelled", ignoreCase = true)) {
+                            errorMessage = message
+                            showAccountSettingsHelper = false
+                            Toast.makeText(appContext, message, Toast.LENGTH_LONG).show()
                         }
                     }
                 },
@@ -200,16 +202,16 @@ fun LoginScreen(
 
             Spacer(modifier = Modifier.height(18.dp))
 
-            // Helper card shown if phone has no Google account added
+            // Error card shown for any sign-in failure; includes Add Account button only when NoCredentialException occurs
             AnimatedVisibility(
-                visible = showAccountSettingsHelper && errorMessage != null,
+                visible = errorMessage != null,
                 enter = fadeIn(),
                 exit = fadeOut()
             ) {
                 Card(
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f)
+                        containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
                     ),
                     modifier = Modifier.fillMaxWidth().testTag("no_account_helper_card")
                 ) {
@@ -226,7 +228,7 @@ fun LoginScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "No Google Account on Phone",
+                                text = if (showAccountSettingsHelper) "No Google Account on Phone" else "Sign-In Failed",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onErrorContainer
@@ -234,38 +236,40 @@ fun LoginScreen(
                         }
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Please add a Google account to your device in Settings to sign in to CashLedger.",
+                            text = errorMessage ?: "",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             textAlign = TextAlign.Center
                         )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        OutlinedButton(
-                            onClick = {
-                                try {
-                                    val intent = Intent(Settings.ACTION_ADD_ACCOUNT).apply {
-                                        putExtra(Settings.EXTRA_ACCOUNT_TYPES, arrayOf("com.google"))
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    }
-                                    context.startActivity(intent)
-                                } catch (e: Exception) {
+                        if (showAccountSettingsHelper) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            OutlinedButton(
+                                onClick = {
                                     try {
-                                        context.startActivity(
-                                            Intent(Settings.ACTION_SYNC_SETTINGS).apply {
-                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            }
-                                        )
-                                    } catch (e2: Exception) {
-                                        Toast.makeText(context, "Could not open Settings: ${e2.localizedMessage}", Toast.LENGTH_SHORT).show()
+                                        val intent = Intent(Settings.ACTION_ADD_ACCOUNT).apply {
+                                            putExtra(Settings.EXTRA_ACCOUNT_TYPES, arrayOf("com.google"))
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        context.startActivity(intent)
+                                    } catch (e: Exception) {
+                                        try {
+                                            context.startActivity(
+                                                Intent(Settings.ACTION_SYNC_SETTINGS).apply {
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                }
+                                            )
+                                        } catch (e2: Exception) {
+                                            Toast.makeText(context, "Could not open Settings: ${e2.localizedMessage}", Toast.LENGTH_SHORT).show()
+                                        }
                                     }
-                                }
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.testTag("btn_open_account_settings")
-                        ) {
-                            Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Add Account in Settings", style = MaterialTheme.typography.labelMedium)
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.testTag("btn_open_account_settings")
+                            ) {
+                                Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Add Account in Settings", style = MaterialTheme.typography.labelMedium)
+                            }
                         }
                     }
                 }

@@ -262,9 +262,10 @@ fun UserProfileScreen(
                     },
                     onSignOutClick = { showDisconnectConfirmDialog = true },
                     onSignInClick = {
-                        val activity = context.findActivity() ?: (context as? android.app.Activity)
-                        viewModel.signInWithGoogle(activity) { success, msg ->
-                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        val activity = context.findActivity()
+                        val appContext = context.applicationContext
+                        viewModel.signInWithGoogle(activity) { _, msg, _ ->
+                            Toast.makeText(appContext, msg, Toast.LENGTH_LONG).show()
                         }
                     }
                 )

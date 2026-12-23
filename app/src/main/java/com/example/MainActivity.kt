@@ -127,7 +127,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        ledgerViewModel?.triggerAutoSync(showToast = false)
+        val vm = ledgerViewModel
+        if (vm?.currentUser?.value != null) {
+            vm.triggerAutoSync(showToast = false)
+        }
     }
 }
 
@@ -140,8 +143,7 @@ fun MainAppScreen(
     val coroutineScope = rememberCoroutineScope()
 
     val allBooks by viewModel.allBooks.collectAsStateWithLifecycle()
-    val isAccountConnected by viewModel.isAccountConnected.collectAsStateWithLifecycle()
-    val driveAccountEmail by viewModel.driveAccountEmail.collectAsStateWithLifecycle()
+    val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
 
     var currentTab by remember { mutableStateOf(MainTab.BOOKS) }
     var activeBookInside by remember { mutableStateOf<LedgerBook?>(null) }
@@ -161,18 +163,13 @@ fun MainAppScreen(
         } else null
     }
 
-    if (!isAccountConnected && driveAccountEmail.isBlank()) {
+    val signedInUser = currentUser
+    if (signedInUser == null) {
         LoginScreen(
             viewModel = viewModel,
-            onLoginSuccess = {
-                viewModel.triggerAutoSync(showToast = true)
-            }
+            onLoginSuccess = { /* Auth state listener transitions automatically */ }
         )
         return
-    }
-
-    LaunchedEffect(Unit) {
-        viewModel.triggerAutoSync(showToast = true)
     }
 
     val snackbarHostState = remember { SnackbarHostState() }

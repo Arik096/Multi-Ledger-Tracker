@@ -36,26 +36,34 @@ class FirestoreSyncService(
     val syncStatus: StateFlow<SyncStatus> = _syncStatus.asStateFlow()
 
     private var activeUser: FirebaseUser? = null
-    private var observeJob: Job? = null
+    private var syncJob: Job? = null
+    private var observeBooksJob: Job? = null
+    private var observeTxJob: Job? = null
     private var isApplyingRemoteUpdates = false
 
     fun onUserAuthenticated(user: FirebaseUser?) {
         if (user == null) {
-            observeJob?.cancel()
-            observeJob = null
+            syncJob?.cancel()
+            syncJob = null
+            observeBooksJob?.cancel()
+            observeBooksJob = null
+            observeTxJob?.cancel()
+            observeTxJob = null
             activeUser = null
             _syncStatus.value = SyncStatus.Idle
             return
         }
 
-        if (activeUser?.uid == user.uid && observeJob != null) {
+        if (activeUser?.uid == user.uid && observeBooksJob?.isActive == true) {
             return
         }
 
         activeUser = user
-        observeJob?.cancel()
+        syncJob?.cancel()
+        observeBooksJob?.cancel()
+        observeTxJob?.cancel()
 
-        scope.launch {
+        syncJob = scope.launch {
             try {
                 _syncStatus.value = SyncStatus.Syncing
                 firestoreRepository.saveUserProfile(
@@ -66,6 +74,8 @@ class FirestoreSyncService(
                 )
                 performFullSync(user.uid)
                 startRealtimeSync(user.uid)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e("FirestoreSyncService", "Error during initial user sync", e)
                 _syncStatus.value = SyncStatus.Error(e.localizedMessage ?: "Sync error")
@@ -174,10 +184,10 @@ class FirestoreSyncService(
     }
 
     private fun startRealtimeSync(userId: String) {
-        val job = Job()
-        observeJob = job
+        observeBooksJob?.cancel()
+        observeTxJob?.cancel()
 
-        firestoreRepository.observeBooks(userId)
+        observeBooksJob = firestoreRepository.observeBooks(userId)
             .onEach { books ->
                 if (isApplyingRemoteUpdates || books.isEmpty()) return@onEach
                 withContext(Dispatchers.IO) {
@@ -201,7 +211,7 @@ class FirestoreSyncService(
             .catch { e -> Log.e("FirestoreSyncService", "Books stream error", e) }
             .launchIn(scope)
 
-        firestoreRepository.observeTransactions(userId)
+        observeTxJob = firestoreRepository.observeTransactions(userId)
             .onEach { txs ->
                 if (isApplyingRemoteUpdates || txs.isEmpty()) return@onEach
                 withContext(Dispatchers.IO) {
